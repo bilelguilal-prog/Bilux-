@@ -979,7 +979,7 @@ struct MainTabs: View {
 
     var body: some View {
         TabView(selection: $selected) {
-            V79Today(selectedTab: $selected)
+            HomeScreen(selectedTab: $selected)
                 .tabItem { Label("Accueil", systemImage: "house.fill") }.tag(0)
             SportScreen()
                 .tabItem { Label("Sport", systemImage: "dumbbell.fill") }.tag(1)
@@ -1148,6 +1148,7 @@ struct HomeScreen: View {
                             .background(Nuclear.gold.opacity(0.10), in: Circle())
                     }
                     heroPanel
+                    V791QGActions()
                         .overlay(alignment: .bottomTrailing) {
                             V72CoreSeal(stageIndex: journal.unlockedStageIndex,
                                         masteryTotal: V63MasterySnapshot.evaluate(journal.data).unlockedTotal)
@@ -4022,9 +4023,8 @@ private struct V70NuclearForge: View {
     @EnvironmentObject private var journal: BiluxStore
     @Environment(\.dismiss) private var dismiss
     var launch: V73ForgeLaunch? = nil
-    var v79Name: String? = nil
-    var v79Previous: WorkoutSet? = nil
-    @State private var v79Opened = false
+    var v791Quick = false
+    @State private var choosingExercise = false
 
     @State private var sessionDate = Date()
     @State private var duration = "60"
@@ -4063,7 +4063,7 @@ private struct V70NuclearForge: View {
                     Text("Une séance, plusieurs exercices, autant de séries que nécessaire.")
                         .font(.caption).foregroundStyle(Nuclear.muted)
                 }
-                if v79Name == nil {
+                if !v791Quick {
                     v79SessionSettings
                 } else {
                     DisclosureGroup("Durée : \(duration) min · Détails") { v79SessionSettings }
@@ -4094,6 +4094,11 @@ private struct V70NuclearForge: View {
                 if !saved {
                     SectionCaption(title: "Exercice en cours")
                     NuclearCard {
+                        if v791Quick {
+                            Button { choosingExercise = true } label: {
+                                Label("Choisir un exercice", systemImage: "chevron.down")
+                            }
+                        }
                         TextField("Nom de l'exercice", text: $exerciseName)
                             .textInputAutocapitalization(.words)
                             .autocorrectionDisabled(false)
@@ -4200,12 +4205,23 @@ private struct V70NuclearForge: View {
         .navigationBarTitleDisplayMode(.inline)
         .modifier(PageBackground())
         .onAppear(perform: prefillFromProgram)
-        .onAppear {
-            guard !v79Opened, launch == nil, let name = v79Name else { return }
-            v79Opened = true
-            exerciseName = name
-            if let set = v79Previous {
-                draftSets = [V70DraftSet(reps: String(set.reps), weight: String(set.weight))]
+        .sheet(isPresented: $choosingExercise) {
+            NavigationStack {
+                V79ExerciseChoice { name, previous in
+                    let untouched = exerciseName.isEmpty && draftSets.count == 1 &&
+                        draftSets[0].reps == V70DraftSet().reps &&
+                        draftSets[0].weight == V70DraftSet().weight
+                    exerciseName = name
+                    if untouched, let previous {
+                        draftSets = [V70DraftSet(reps: String(previous.reps), weight: String(previous.weight))]
+                    }
+                    choosingExercise = false
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Fermer") { choosingExercise = false }
+                    }
+                }
             }
         }
         .alert("Vérifie la séance", isPresented: Binding(
@@ -6696,74 +6712,53 @@ private struct V76TreatmentHistory: View {
 
 
 // MARK: - BILUX V7.9
-private struct V79Today: View {
+private struct V791QGActions: View {
     @EnvironmentObject private var journal: BiluxStore
-    @Binding var selectedTab: Int
     @AppStorage("bilux.v79.lastReceivedWorkout") private var lastReceived = ""
     @AppStorage("bilux.v78.debrief") private var priorDebrief = Data()
     @State private var sheet: FormSheet?
     private enum FormSheet: String, Identifiable {
-        case meal, checkin, headquarters
+        case meal, checkin
         var id: Self { self }
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Button { selectedTab = 4 } label: {
-                        HStack(spacing: 12) {
-                            Image("BiluxHero").resizable().scaledToFill()
-                                .frame(width: 56, height: 60).clipShape(RoundedRectangle(cornerRadius: 10))
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Niveau \(journal.heroLevel) · \(journal.rankName)").font(.headline)
-                                ProgressView(value: journal.xpFraction).tint(Nuclear.gold)
-                                Text("\(journal.totalXP) XP").font(.caption.monospacedDigit())
-                            }
-                            Image(systemName: "chevron.right").accessibilityHidden(true)
-                        }.padding(12).background(Nuclear.panel, in: RoundedRectangle(cornerRadius: 14))
-                    }.buttonStyle(.plain).accessibilityHint("Ouvre Ascension")
-                    NavigationLink { V79ExerciseChoice() } label: {
-                        Label("Séance libre", systemImage: "dumbbell.fill")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }.buttonStyle(.borderedProminent).tint(Nuclear.gold).foregroundStyle(.black)
-                    VStack(spacing: 2) {
-                        action("Ajouter un repas", icon: "fork.knife", sheet: .meal)
-                        action("Faire mon bilan", icon: "heart.text.square", sheet: .checkin)
-                    }
-                    Text("Dernière séance").font(.headline)
-                    if let workout = journal.safeSnapshotData?.workouts.max(by: { $0.date < $1.date }) {
-                        NavigationLink { V79WorkoutDetail(workout: workout) } label: {
-                            NuclearCard {
-                                HStack {
-                                    Text(workout.activity).font(.headline)
-                                    Spacer()
-                                    Image(systemName: "chevron.right").font(.caption)
-                                }
-                                Text(workout.date.formatted(.dateTime.day().month(.wide).year()))
-                                Text("\(workout.durationMinutes) min · \(workout.exercises.reduce(0) { $0 + $1.sets.count }) séries")
-                                if workout.id.uuidString == lastReceived || (try? JSONDecoder().decode(V78Debrief.self, from: priorDebrief))?.id == workout.id {
-                                    Label("Reçue de la Watch", systemImage: "checkmark.circle.fill")
-                                        .font(.caption.bold()).foregroundStyle(Nuclear.gold)
-                                }
-                            }
-                        }.buttonStyle(.plain)
-                    } else {
-                        Text("Ta première séance enregistrée apparaîtra ici.").foregroundStyle(.secondary)
-                    }
-                    action("Ouvrir le QG", icon: "bolt.shield", sheet: .headquarters)
-                }.padding()
+        VStack(alignment: .leading, spacing: 12) {
+            NavigationLink { V70NuclearForge(v791Quick: true) } label: {
+                Label("Séance libre", systemImage: "dumbbell.fill")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }.buttonStyle(.borderedProminent).tint(Nuclear.gold).foregroundStyle(.black)
+            VStack(spacing: 2) {
+                action("Ajouter un repas", icon: "fork.knife", sheet: .meal)
+                action("Faire mon bilan", icon: "heart.text.square", sheet: .checkin)
             }
-            .modifier(PageBackground()).navigationTitle("Aujourd’hui")
+            Text("Dernière séance").font(.headline)
+            if let workout = journal.safeSnapshotData?.workouts.max(by: { $0.date < $1.date }) {
+                NavigationLink { V79WorkoutDetail(workout: workout) } label: {
+                    NuclearCard {
+                        HStack {
+                            Text(workout.activity).font(.headline)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption)
+                        }
+                        Text(workout.date.formatted(.dateTime.day().month(.wide).year()))
+                        Text("\(workout.durationMinutes) min · \(workout.exercises.reduce(0) { $0 + $1.sets.count }) séries")
+                        if workout.id.uuidString == lastReceived || (try? JSONDecoder().decode(V78Debrief.self, from: priorDebrief))?.id == workout.id {
+                            Label("Reçue de la Watch", systemImage: "checkmark.circle.fill")
+                                .font(.caption.bold()).foregroundStyle(Nuclear.gold)
+                        }
+                    }
+                }.buttonStyle(.plain)
+            } else {
+                Text("Ta première séance enregistrée apparaîtra ici.").foregroundStyle(.secondary)
+            }
         }
         .sheet(item: $sheet) { item in
             switch item {
             case .meal: NewMealScreen()
             case .checkin: NewCheckinScreen()
-            case .headquarters: HomeScreen(selectedTab: $selectedTab)
             }
         }
-        .onChange(of: selectedTab) { value in if value != 0 { sheet = nil } }
     }
 
     private func action(_ title: String, icon: String, sheet destination: FormSheet) -> some View {
@@ -6775,6 +6770,7 @@ private struct V79Today: View {
 }
 
 private struct V79ExerciseChoice: View {
+    let choose: (String, WorkoutSet?) -> Void
     @EnvironmentObject private var journal: BiluxStore
     @State private var query = ""
     private var history: [String: WorkoutExercise] {
@@ -6806,12 +6802,10 @@ private struct V79ExerciseChoice: View {
             }
         }
         .searchable(text: $query, prompt: "Chercher ou saisir un exercice")
-        .navigationTitle("Séance libre")
+        .navigationTitle("Choisir un exercice")
     }
     private func row(_ name: String, previous: WorkoutSet?) -> some View {
-        NavigationLink {
-            V70NuclearForge(v79Name: name, v79Previous: previous)
-        } label: {
+        Button { choose(name, previous) } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(name)
                 if let set = previous {
