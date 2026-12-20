@@ -21,6 +21,7 @@ struct WorkoutSession: Codable, Identifiable {
     var exercises: [WorkoutExercise]
     // Optionnel : les JSON historiques restent décodables, sans migration d'XP.
     var liveReport: NuclearLiveReport? = nil
+    var combinedIDs: [UUID]? = nil
     var volume: Double { exercises.reduce(0) { total, exercise in
         total + exercise.sets.reduce(0) { $0 + Double($1.reps) * $1.weight }
     }}
@@ -63,6 +64,7 @@ struct ThyroidLab: Codable, Identifiable {
     var note: String
 }
 struct BiluxData: Codable {
+    var lastSessionMerge: BiluxMergeBackup? = nil
     var version: Int = 4
     var workouts: [WorkoutSession] = []
     var meals: [ManualMeal] = []
@@ -379,4 +381,85 @@ struct V63MasterySnapshot {
         ]
     }
     var unlockedTotal: Int { branches.reduce(0) { $0 + $1.unlockedCount } }
+}
+
+// BILUX 8.0 · rapprochement des enregistrements locaux
+extension WorkoutSession {
+    func represents(_ key: UUID) -> Bool {
+        id == key || combinedIDs?.contains(key) == true
+    }
+
+    var hasLiveData: Bool {
+        liveReport != nil || notes.hasPrefix("Nuclear Live") ||
+        notes.hasPrefix("Récupération V7.6.1 depuis Apple Santé")
+    }
+
+    func sameSnapshot(as other: WorkoutSession) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let a = try? encoder.encode(self), let b = try? encoder.encode(other) else { return false }
+        return a == b
+    }
+}
+
+struct BiluxMergeBackup: Codable {
+    let first: WorkoutSession
+    let second: WorkoutSession
+    let result: WorkoutSession
+}
+
+struct BiluxSessionPair {
+    let primary: WorkoutSession
+    let secondary: WorkoutSession
+    let fromDraft: Bool
+
+    init(_ first: WorkoutSession, _ second: WorkoutSession, fromDraft: Bool) {
+        let swap = !fromDraft && !first.hasLiveData && second.hasLiveData
+        primary = swap ? second : first
+        secondary = swap ? first : second
+        self.fromDraft = fromDraft
+    }
+
+    enum SeriesChoice: String, CaseIterable {
+        case primary = "Première fiche"
+        case secondary = "Deuxième fiche"
+        case both = "Les deux"
+    }
+
+    var needsChoice: Bool {
+        !primary.exercises.isEmpty && !secondary.exercises.isEmpty
+    }
+
+    func combined(_ choice: SeriesChoice) -> WorkoutSession {
+        var result = primary
+        var ids = Set(primary.combinedIDs ?? [])
+        ids.formUnion(secondary.combinedIDs ?? [])
+        ids.insert(secondary.id)
+        ids.remove(primary.id)
+        result.combinedIDs = ids.sorted { $0.uuidString < $1.uuidString }
+        if !primary.hasLiveData {
+            result.durationMinutes = max(primary.durationMinutes, secondary.durationMinutes)
+        }
+        result.rpe = secondary.rpe ?? primary.rpe
+        let extra = secondary.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !extra.isEmpty && extra != primary.notes.trimmingCharacters(in: .whitespacesAndNewlines) {
+            result.notes = [primary.notes, extra].filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        if let old = primary.rpe, let new = secondary.rpe, old != new {
+            result.notes += (result.notes.isEmpty ? "" : "\n") + "Effort de la première fiche : \(old)/10"
+        }
+        if primary.exercises.isEmpty || (needsChoice && choice == .secondary) {
+            result.exercises = secondary.exercises
+        } else if needsChoice && choice == .both {
+            var setIDs = Set(primary.exercises.flatMap { $0.sets.map(\.id) })
+            var exerciseIDs = Set(primary.exercises.map(\.id))
+            for var exercise in secondary.exercises {
+                exercise.sets = exercise.sets.filter { setIDs.insert($0.id).inserted }
+                guard !exercise.sets.isEmpty else { continue }
+                if !exerciseIDs.insert(exercise.id).inserted { exercise.id = UUID() }
+                result.exercises.append(exercise)
+            }
+        }
+        return result
+    }
 }

@@ -138,7 +138,19 @@ final class BiluxStore: ObservableObject {
             var candidate = try JSONDecoder().decode(BiluxData.self, from: raw)
             guard candidate.version == 4, !Self.isEmpty(candidate) else { throw CocoaError(.fileReadCorruptFile) }
             if let current = committedData {
-                candidate.workouts = Self.merged(candidate.workouts, current.workouts)
+                let incomingAliases = Set(candidate.workouts.flatMap { $0.combinedIDs ?? [] })
+                let currentAliases = Set(current.workouts.flatMap { $0.combinedIDs ?? [] })
+                let retained = current.workouts.filter { !incomingAliases.contains($0.id) }
+                candidate.workouts = Self.merged(candidate.workouts, retained).filter { !incomingAliases.contains($0.id) }
+                // Restore complete merged rows when importing an older pre-merge backup.
+                for joined in retained where !(joined.combinedIDs ?? []).isEmpty {
+                    if let index = candidate.workouts.firstIndex(where: { $0.id == joined.id }),
+                       candidate.workouts[index].combinedIDs == nil {
+                        candidate.workouts[index] = joined
+                    }
+                }
+                let activeAliases = Set(candidate.workouts.flatMap { $0.combinedIDs ?? [] })
+                candidate.workouts.removeAll { currentAliases.contains($0.id) && activeAliases.contains($0.id) }
                 candidate.meals = Self.merged(candidate.meals, current.meals)
                 candidate.checkins = Self.merged(candidate.checkins, current.checkins)
                 candidate.labs = Self.merged(candidate.labs, current.labs)
@@ -159,7 +171,7 @@ final class BiluxStore: ObservableObject {
 
     func recoveryAddHealth(_ entry: WorkoutSession) {
         guard !recoveryReady, var candidate = committedData else { return }
-        guard !candidate.workouts.contains(where: { $0.id == entry.id }) else {
+        guard !candidate.workouts.contains(where: { $0.represents(entry.id) }) else {
             recoveryStatus = "Cette séance est déjà dans BILUX."
             return
         }
@@ -186,7 +198,7 @@ final class BiluxStore: ObservableObject {
     var recoveryCanCreateNew: Bool { inspected && (committedRaw == nil || committedData.map(Self.isEmpty) == true) }
 
     func add(_ session: WorkoutSession) {
-        guard recoveryReady, !data.workouts.contains(where: { $0.id == session.id }) else { return }
+        guard recoveryReady, !data.workouts.contains(where: { $0.represents(session.id) }) else { return }
         data.workouts.insert(session, at: 0)
         for exercise in session.exercises { registerExerciseName(exercise.name, saveImmediately: false) }
         save()
@@ -202,6 +214,7 @@ final class BiluxStore: ObservableObject {
             return
         }
         var updated = session
+        updated.combinedIDs = data.workouts[index].combinedIDs
         if updated.liveReport == nil {
             updated.liveReport = data.workouts[index].liveReport
         }
@@ -367,5 +380,47 @@ extension BiluxStore {
         UserDefaults.standard.set(false, forKey: approvalKey)
         recoveryStatus = "Récupération ouverte à ta demande. Une copie protégée du journal vient d’être créée."
         recoveryReady = false
+    }
+}
+
+@MainActor
+extension BiluxStore {
+    func combineSessions(_ pair: BiluxSessionPair, choice: BiluxSessionPair.SeriesChoice) throws {
+        guard var next = safeSnapshotData,
+              let i = next.workouts.firstIndex(where: { $0.id == pair.primary.id }),
+              next.workouts[i].sameSnapshot(as: pair.primary),
+              !pair.primary.represents(pair.secondary.id),
+              !pair.secondary.represents(pair.primary.id) else { throw CocoaError(.fileWriteUnknown) }
+        let result = pair.combined(choice)
+        guard result.exercises.count <= 25 else { throw CocoaError(.fileWriteUnknown) }
+        if pair.fromDraft {
+            guard !next.workouts.contains(where: { $0.represents(pair.secondary.id) }),
+                  pair.primary.hasLiveData else { throw CocoaError(.fileWriteUnknown) }
+        } else {
+            guard let other = next.workouts.first(where: { $0.id == pair.secondary.id }),
+                  other.sameSnapshot(as: pair.secondary) else { throw CocoaError(.fileWriteUnknown) }
+            next.lastSessionMerge = BiluxMergeBackup(first: pair.primary, second: other, result: result)
+        }
+        next.workouts[i] = result
+        if !pair.fromDraft { next.workouts.removeAll { $0.id == pair.secondary.id } }
+        try persist(next)
+    }
+
+    func undoSessionMerge(_ backup: BiluxMergeBackup) throws {
+        guard var next = safeSnapshotData,
+              let latest = next.lastSessionMerge,
+              latest.result.sameSnapshot(as: backup.result),
+              let i = next.workouts.firstIndex(where: { $0.id == latest.result.id }),
+              next.workouts[i].sameSnapshot(as: latest.result),
+              latest.first.id == latest.result.id,
+              latest.second.id != latest.first.id,
+              latest.result.represents(latest.second.id),
+              !next.workouts.contains(where: { $0.id == latest.second.id }) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        next.workouts[i] = latest.first
+        next.workouts.insert(latest.second, at: i + 1)
+        next.lastSessionMerge = nil
+        try persist(next)
     }
 }

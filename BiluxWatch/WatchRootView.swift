@@ -287,10 +287,8 @@ struct WatchRootView: View {
             healthPage.tag(1)
             V69WatchQuestsPage(selectedPage: $selectedPage).tag(2)
             V69WatchGuardiansPage(selectedPage: $selectedPage).tag(3)
-            V54WatchWorkoutView().tag(4)
             V61LiveWorkoutView().tag(5)
             V68WatchMasteryPage().tag(6)
-            V76WatchForge().tag(7)
         }
         .tabViewStyle(.verticalPage)
         .background {
@@ -848,6 +846,11 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
     @Published private(set) var forgeDraft: V76ForgeDraft?
     @Published private(set) var v78FinishedID: UUID?
     @Published private(set) var v78Result: String?
+    func openSeriesForCurrentLive() {
+        guard phase == .running || phase == .paused, forgeDraft == nil else { return }
+        forgeDraft = V76ForgeDraft(day: V78Reactor.day([]))
+    }
+
     func selectFreeExercise(_ name: String, history: [V76Target]) {
         guard phase == .running else { return }
         forgeDraft?.selectExercise(name, history: history)
@@ -890,6 +893,10 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
     func start(mode: V61LiveMode, bridge: WatchBridge,
                referenceMaxBPM: Int, enableHaptics: Bool, forgeDay: V76PlanDay? = nil) async {
         guard !inProgress else { return }
+        guard UserDefaults.standard.double(forKey: "bilux.watch.workout.start") <= 0 else {
+            message = "Termine la séance manuelle avant de lancer le Live."
+            return
+        }
         guard HKHealthStore.isHealthDataAvailable() else {
             phase = .failed
             message = "Apple Santé est indisponible sur cette montre."
@@ -976,7 +983,7 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
 
     func finish() {
         guard phase == .running || phase == .paused, !didFinish else { return }
-        if let draft = forgeDraft, !draft.payload.valid {
+        if let draft = forgeDraft, !(draft.isFree && draft.count == 0), !draft.payload.valid {
             message = "Valide au moins une série réellement effectuée dans Forge Live."
             return
         }
@@ -1022,7 +1029,7 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
                         averageBPM: self.averageBPM, peakBPM: self.peakBPM,
                         zoneSeconds: self.zoneSeconds,
                         referenceMaxBPM: self.maxReferenceBPM,
-                        sampleCount: self.heartSamples, forgePayload: self.forgeDraft?.payload
+                        sampleCount: self.heartSamples, forgePayload: self.forgeDraft.flatMap { $0.count > 0 ? $0.payload : nil }
                     )
                     if let draft = self.forgeDraft {
                         self.v78FinishedID = workout.uuid
@@ -1135,6 +1142,8 @@ private struct V61LiveWorkoutView: View {
     @EnvironmentObject private var bridge: WatchBridge
     @StateObject private var live = V61NuclearLive.shared
     @State private var showV78Forge = false
+    @AppStorage("bilux.watch.workout.start") private var manualStart: Double = 0
+    @State private var manualEntry = false
     @State private var selectedMode: V61LiveMode = .strength
     @State private var confirmCancel = false
     @AppStorage("bilux.watch.live.maxReferenceBPM") private var maxReferenceBPM = 190
@@ -1147,11 +1156,16 @@ private struct V61LiveWorkoutView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 9) {
-                V54ReactorTitle(text: "NUCLEAR COMMAND · V6.2", symbol: "heart.fill")
-                if !live.inProgress || live.forgeDraft != nil {
-                    Button(live.forgeDraft == nil ? "Réacteur · séance libre ou programme" : "Saisir mes séries") {
+                V54ReactorTitle(text: "NUCLEAR LIVE", symbol: "heart.fill")
+                    .sheet(isPresented: $showV78Forge) { V76WatchForge().environmentObject(bridge) }
+                    .sheet(isPresented: $manualEntry) { V54WatchWorkoutView().environmentObject(bridge).disabled(live.inProgress) }
+                if live.phase == .running || live.phase == .paused {
+                    Button {
+                        live.openSeriesForCurrentLive()
                         showV78Forge = true
-                    }.sheet(isPresented: $showV78Forge) { V76WatchForge().environmentObject(bridge) }
+                    } label: {
+                        Label("Saisir mes séries", systemImage: "dumbbell.fill")
+                    }.buttonStyle(.borderedProminent).tint(V54ReactorTheme.gold)
                 }
                 if !live.inProgress {
                     V54ReactorCard(accent: V54ReactorTheme.purple) {
@@ -1160,17 +1174,6 @@ private struct V61LiveWorkoutView: View {
                             .foregroundStyle(V54ReactorTheme.paleGold)
                         Text("La Watch mesure le pouls et les calories. La séance sera aussi enregistrée dans Apple Santé.")
                             .font(.system(size: 10)).foregroundStyle(V54ReactorTheme.secondary)
-                    }
-                    V54ReactorCard(accent: V54ReactorTheme.purple) {
-                        Stepper(value: $maxReferenceBPM, in: 120...220, step: 5) {
-                            Text("FC max de référence : \(maxReferenceBPM) bpm")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(V54ReactorTheme.paleGold)
-                        }
-                        Toggle("Vibration au changement de zone", isOn: $zoneHaptics)
-                            .font(.system(size: 10))
-                        Text("Zones indicatives selon ce repère, sans prescription d'intensité.")
-                            .font(.system(size: 9)).foregroundStyle(V54ReactorTheme.secondary)
                     }
                     ForEach(V61LiveMode.allCases) { mode in
                         Button { selectedMode = mode } label: {
@@ -1197,6 +1200,24 @@ private struct V61LiveWorkoutView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(V54ReactorTheme.gold)
+                    .disabled(manualStart > 0)
+                    if manualStart > 0 {
+                        Button("Reprendre le chrono manuel") { manualEntry = true }
+                    } else {
+                        Button("Mes programmes et modèles") { showV78Forge = true }
+                        Button("Chrono sans Live") { manualEntry = true }.font(.caption2)
+                    }
+                    V54ReactorCard(accent: V54ReactorTheme.purple) {
+                        Stepper(value: $maxReferenceBPM, in: 120...220, step: 5) {
+                            Text("FC max de référence : \(maxReferenceBPM) bpm")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(V54ReactorTheme.paleGold)
+                        }
+                        Toggle("Vibration au changement de zone", isOn: $zoneHaptics)
+                            .font(.system(size: 10))
+                        Text("Zones indicatives selon ce repère, sans prescription d'intensité.")
+                            .font(.system(size: 9)).foregroundStyle(V54ReactorTheme.secondary)
+                    }
                 } else {
                     V54ReactorCard(accent: V54ReactorTheme.gold) {
                         Text(live.activityName.uppercased())
@@ -1436,10 +1457,6 @@ private struct V68WatchDashboard: View {
                     }
                 }
 
-                Button { selectedPage = 7 } label: {
-                    Label("FORGE LIVE", systemImage: "dumbbell.fill").font(.caption.bold()).frame(maxWidth: .infinity)
-                }.buttonStyle(.borderedProminent).tint(V54ReactorTheme.gold)
-
                 // Quêtes uniquement depuis le résumé Watch envoyé par l'iPhone.
                 V54ReactorCard(accent: V54ReactorTheme.purple) {
                     HStack(spacing: 4) {
@@ -1468,7 +1485,7 @@ private struct V68WatchDashboard: View {
                 } label: {
                     HStack {
                         Image(systemName: "heart.fill")
-                        Text("NUCLEAR LIVE")
+                        Text("MA SÉANCE")
                             .font(.system(size: 13, weight: .black, design: .rounded))
                         Spacer(minLength: 0)
                         Image(systemName: "arrow.up.right")
@@ -1494,14 +1511,6 @@ private struct V68WatchDashboard: View {
                     .buttonStyle(.bordered)
                     .tint(V54ReactorTheme.gold)
                 }
-
-                Button { selectedPage = 4 } label: {
-                    Label("FORGE MANUELLE", systemImage: "dumbbell.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .tint(V54ReactorTheme.gold)
 
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.triangle.2.circlepath")
@@ -1957,15 +1966,13 @@ private struct V76WatchForge: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 9) {
-                V54ReactorTitle(text: "FORGE LIVE · 5.0", symbol: "dumbbell.fill")
+                V54ReactorTitle(text: live.inProgress ? "MES SÉRIES" : "MES PROGRAMMES", symbol: "dumbbell.fill")
                 if let draft = live.forgeDraft, live.inProgress {
                     active(draft)
                 } else if live.inProgress {
-                    Text("Une séance Nuclear Live est déjà en cours. Termine-la dans LIVE avant de lancer un programme.").font(.caption2)
+                    Text("Reviens au Live pour saisir tes séries.").font(.caption2)
                 } else {
                     if let message = live.message { Text(message).font(.caption2).foregroundStyle(V54ReactorTheme.secondary) }
-                    Button("Séance libre") { startFree([]) }
-                        .buttonStyle(.borderedProminent).tint(V54ReactorTheme.gold)
                     if let model = bridge.snapshot.v78Model, !model.isEmpty {
                         Button("Reprendre la dernière séance") { startFree(model) }
                     }
@@ -2059,7 +2066,7 @@ private struct V76WatchForge: View {
         }
         if live.phase == .running || live.phase == .paused {
             Button(live.phase == .paused ? "REPRENDRE" : "PAUSE") { live.pauseOrResume() }.buttonStyle(.bordered)
-            Button("TERMINER") { finishConfirm = true }.buttonStyle(.borderedProminent).tint(V54ReactorTheme.purple).disabled(draft.count == 0)
+            Button("TERMINER") { finishConfirm = true }.buttonStyle(.borderedProminent).tint(V54ReactorTheme.purple).disabled(!draft.isFree && draft.count == 0)
         }
         if live.phase != .finishing { Button("ANNULER", role: .destructive) { cancelConfirm = true }.font(.caption2) }
     }

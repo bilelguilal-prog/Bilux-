@@ -1148,7 +1148,6 @@ struct HomeScreen: View {
                             .background(Nuclear.gold.opacity(0.10), in: Circle())
                     }
                     heroPanel
-                    V791QGActions()
                         .overlay(alignment: .bottomTrailing) {
                             V72CoreSeal(stageIndex: journal.unlockedStageIndex,
                                         masteryTotal: V63MasterySnapshot.evaluate(journal.data).unlockedTotal)
@@ -1156,7 +1155,11 @@ struct HomeScreen: View {
                                 .padding(13)
                                 .allowsHitTesting(false)
                         }
-                    V70RebirthCommandDeck().environmentObject(journal)
+                    V791QGActions()
+                    V76TreatmentCard()
+                    DisclosureGroup("Progression, programmes et sauvegardes") {
+                        V70RebirthCommandDeck().environmentObject(journal)
+                    }.tint(Nuclear.gold)
                     Button { showImmersion = true } label: {
                         Label("CONTEMPLER MON PERSONNAGE", systemImage: "viewfinder")
                             .font(.subheadline.bold())
@@ -1386,6 +1389,7 @@ private func unit(_ x: Double?, _ suffix: String, decimals: Int = 0) -> String {
 struct SportScreen: View {
     @EnvironmentObject private var journal: BiluxStore
     @State private var showNew = false
+    @State private var showMerge = false
     @State private var editingWorkout: WorkoutSession?
     @State private var selectedLiveWorkout: WorkoutSession?
     var body: some View {
@@ -1477,9 +1481,15 @@ struct SportScreen: View {
                         Text("Volume = charge × répétitions ; les activités sans charge restent à zéro.")
                             .font(.caption2).foregroundStyle(Nuclear.muted)
                     }
-                    Button { showNew = true } label: { Label("CRÉER UNE SÉANCE", systemImage: "plus.circle.fill").frame(maxWidth: .infinity) }
+                    Button { showNew = true } label: { Label("AJOUTER UNE SÉANCE PASSÉE", systemImage: "plus.circle.fill").frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).tint(Nuclear.gold)
-                    V70ForgeSportEntry().environmentObject(journal)
+                    Button { showMerge = true } label: {
+                        Label("Fusionner deux séances", systemImage: "arrow.triangle.merge")
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                    }.buttonStyle(.bordered).tint(Nuclear.gold)
+                    DisclosureGroup("Programmes et progression") {
+                        V70ForgeSportEntry().environmentObject(journal)
+                    }.tint(Nuclear.gold)
                     SectionCaption(title: "Historique")
                     if journal.data.workouts.isEmpty { NuclearCard { Text("Aucune séance. Enregistre ton premier entraînement libre.").foregroundStyle(.secondary) } }
                     ForEach(journal.data.workouts.sorted(by: { $0.date > $1.date })) { workout in
@@ -1519,6 +1529,7 @@ struct SportScreen: View {
                 }.padding(16)
             }
             .navigationTitle("Entraînement").modifier(PageBackground())
+            .sheet(isPresented: $showMerge) { BiluxMergeView() }
             .sheet(isPresented: $showNew) { NewWorkoutScreen() }
             .sheet(item: $editingWorkout) { workout in NewWorkoutScreen(session: workout) }
             .sheet(item: $selectedLiveWorkout) { workout in
@@ -3893,7 +3904,6 @@ private struct V70RebirthCommandDeck: View {
                 Label("NUCLEAR GUARDIAN · SAUVEGARDES", systemImage: "shield.lefthalf.filled")
                     .font(.subheadline.weight(.heavy)).frame(maxWidth: .infinity, minHeight: 40)
             }.buttonStyle(.bordered).tint(Nuclear.gold)
-            V76TreatmentCard()
             V73EternalForgeEntry().environmentObject(journal)
             V72AwakeningEntry().environmentObject(journal)
             HStack(spacing: 9) {
@@ -3909,17 +3919,6 @@ private struct V70RebirthCommandDeck: View {
                                symbol: "trophy.fill", color: Nuclear.gold)
             }
             VStack(spacing: 10) {
-                NavigationLink {
-                    V70NuclearForge().environmentObject(journal)
-                } label: {
-                    Label("ENTRER DANS LA FORGE", systemImage: "hammer.fill")
-                        .font(.subheadline.weight(.heavy))
-                        .frame(maxWidth: .infinity, minHeight: 42)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Nuclear.gold)
-                .accessibilityIdentifier("bilux.v70.forge.home")
-
                 NavigationLink {
                     V70NuclearAnalytics().environmentObject(journal)
                 } label: {
@@ -3978,17 +3977,6 @@ private struct V70ForgeSportEntry: View {
     @EnvironmentObject private var journal: BiluxStore
     var body: some View {
         NuclearCard {
-            Text("LA FORGE DU COMBATTANT · V7.0")
-                .font(.caption.bold()).tracking(1.3).foregroundStyle(Nuclear.gold)
-            Text("Construis une séance série par série, compare tes charges et retrouve tes records.")
-                .font(.caption).foregroundStyle(Nuclear.muted)
-            NavigationLink {
-                V70NuclearForge().environmentObject(journal)
-            } label: {
-                Label("SAISIR UNE SÉANCE DE MUSCULATION", systemImage: "dumbbell.fill")
-                    .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 42)
-            }
-            .buttonStyle(.borderedProminent).tint(Nuclear.gold)
             NavigationLink {
                 V70NuclearAnalytics().environmentObject(journal)
             } label: {
@@ -4013,10 +4001,56 @@ private struct V70ForgeSportEntry: View {
     }
 }
 
-private struct V70DraftSet: Identifiable {
+private struct V70DraftSet: Codable, Identifiable {
     var id: UUID = UUID()
     var reps: String = "10"
     var weight: String = "0"
+}
+
+
+private struct V792Draft: Codable {
+    var id: UUID
+    var date: Date
+    var duration: String
+    var notes: String
+    var effort: Int
+    var exerciseName: String
+    var sets: [V70DraftSet]
+    var prepared: [WorkoutExercise]
+    var restUntil: Date?
+    var withWatch: Bool? = nil
+
+    func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(self)
+    }
+
+    static let availabilityChanged = Notification.Name("BILUXFreeWorkoutAvailabilityChanged")
+
+    static func location() throws -> URL {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+        return directory.appendingPathComponent("bilux-free-workout-v1.json")
+    }
+
+    static func stored() throws -> Data? {
+        do { return try Data(contentsOf: location()) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
+
+    // All calls are made synchronously from SwiftUI actions on the main thread.
+    static func replace(_ previous: Data?, with next: Data?) throws {
+        guard try stored() == previous else { throw CocoaError(.fileWriteUnknown) }
+        if let next {
+            try next.write(to: location(), options: [.atomic, .completeFileProtection])
+        } else if previous != nil {
+            try FileManager.default.removeItem(at: location())
+        }
+        if (previous == nil) != (next == nil) {
+            NotificationCenter.default.post(name: availabilityChanged, object: nil)
+        }
+    }
 }
 
 private struct V70NuclearForge: View {
@@ -4025,6 +4059,17 @@ private struct V70NuclearForge: View {
     var launch: V73ForgeLaunch? = nil
     var v791Quick = false
     @State private var choosingExercise = false
+    @Environment(\.scenePhase) private var draftScenePhase
+    @State private var draftID = UUID()
+    @State private var withWatch = false
+    @State private var overlappingLive = false
+    @State private var pendingLive: WorkoutSession?
+    @State private var draftLoaded = false
+    @State private var draftClosed = false
+    @State private var lastDraftBytes: Data?
+    @State private var openingDate = Date()
+    @State private var confirmingDiscard = false
+
 
     @State private var sessionDate = Date()
     @State private var duration = "60"
@@ -4058,15 +4103,21 @@ private struct V70NuclearForge: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Label("NUCLEAR FORGE", systemImage: "hammer.fill")
-                        .font(.title2.weight(.black)).foregroundStyle(Nuclear.gold)
-                    Text("Une séance, plusieurs exercices, autant de séries que nécessaire.")
-                        .font(.caption).foregroundStyle(Nuclear.muted)
+                    if v791Quick && !saved {
+                        Picker("Enregistrement", selection: $withWatch) {
+                            Text("iPhone seul").tag(false)
+                            Text("Avec la Watch").tag(true)
+                        }.pickerStyle(.segmented)
+                        if withWatch {
+                            Text("Démarre Nuclear Live sur la Watch. Après le Live, associe tes séries à la séance reçue.")
+                                .font(.caption).foregroundStyle(Nuclear.paleGold)
+                        }
+                    }
                 }
                 if !v791Quick {
                     v79SessionSettings
                 } else {
-                    DisclosureGroup("Durée : \(duration) min · Détails") { v79SessionSettings }
+                    DisclosureGroup(withWatch ? "Date, effort et notes" : "Durée : \(duration) min · Détails") { v79SessionSettings }
                 }
 
                 if !prepared.isEmpty {
@@ -4178,17 +4229,22 @@ private struct V70NuclearForge: View {
                             }
                             .buttonStyle(.bordered).tint(Nuclear.purple)
                         }
-                        Button("RETOUR AU JOURNAL") { dismiss() }
+                        Button(v791Quick ? "RETOUR AU QG" : "RETOUR AU JOURNAL") { dismiss() }
                             .frame(maxWidth: .infinity)
                             .buttonStyle(.borderedProminent).tint(Nuclear.gold)
                     } else {
                         Button {
                             saveSession()
                         } label: {
-                            Label("ENREGISTRER LA SÉANCE", systemImage: "square.and.arrow.down.fill")
+                            Label(withWatch ? "ASSOCIER AU LIVE" : "ENREGISTRER LA SÉANCE", systemImage: "square.and.arrow.down.fill")
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .buttonStyle(.borderedProminent).tint(Nuclear.gold)
+                        if v791Quick && (lastDraftBytes != nil || draftHasInput) {
+                            Button("Abandonner le brouillon", role: .destructive) {
+                                confirmingDiscard = true
+                            }
+                        }
                         Text("Une seule séance est ajoutée au journal. XP et quêtes restent calculés par BILUX.")
                             .font(.caption2).foregroundStyle(Nuclear.muted)
                     }
@@ -4196,7 +4252,24 @@ private struct V70NuclearForge: View {
             }
             .padding(15)
         }
-        .navigationTitle("La Forge")
+        .disabled(v791Quick && !draftLoaded)
+        .navigationTitle(v791Quick ? "Ma séance" : "Séance programmée")
+        .confirmationDialog("Un Live a été reçu pour cette heure. Même séance ?",
+                            isPresented: $overlappingLive, titleVisibility: .visible) {
+            Button("Associer mes séries au Live") {
+                withWatch = true
+                saveSession()
+            }
+            Button("Enregistrer séparément") { saveSession(allowSeparate: true) }
+            Button("Annuler", role: .cancel) {}
+        }
+        .sheet(item: $pendingLive) { entry in
+            BiluxMergeView(draft: entry) {
+                draftClosed = true
+                saved = true
+                try? V792Draft.replace(lastDraftBytes, with: nil)
+            }
+        }
         .sheet(isPresented: $showV74Report) {
             if let v74LatestReport {
                 V74UnifiedDebrief(report: v74LatestReport)
@@ -4205,6 +4278,17 @@ private struct V70NuclearForge: View {
         .navigationBarTitleDisplayMode(.inline)
         .modifier(PageBackground())
         .onAppear(perform: prefillFromProgram)
+        .onAppear(perform: openDraft)
+        .onChange(of: draftChanges) { _ in keepDraft() }
+        .onChange(of: draftScenePhase) { phase in
+            if phase != .active { keepDraft() }
+        }
+        .onDisappear { keepDraft() }
+        .confirmationDialog("Abandonner cette séance libre ?", isPresented: $confirmingDiscard) {
+            Button("Effacer le brouillon", role: .destructive) { discardDraft() }
+            Button("Annuler", role: .cancel) {}
+        }
+
         .sheet(isPresented: $choosingExercise) {
             NavigationStack {
                 V79ExerciseChoice { name, previous in
@@ -4234,6 +4318,85 @@ private struct V70NuclearForge: View {
         }
     }
 
+
+    private var currentDraft: V792Draft {
+        V792Draft(id: draftID, date: sessionDate, duration: duration, notes: notes,
+                  effort: rpe, exerciseName: exerciseName, sets: draftSets,
+                  prepared: prepared, restUntil: restUntil, withWatch: withWatch)
+    }
+
+    private var draftHasInput: Bool {
+        withWatch || !exerciseName.isEmpty || !prepared.isEmpty || !notes.isEmpty ||
+        duration != "60" || rpe != 6 || restUntil != nil ||
+        !Calendar.current.isDate(sessionDate, inSameDayAs: openingDate) ||
+        draftSets.count != 1 || draftSets.first?.reps != V70DraftSet().reps ||
+        draftSets.first?.weight != V70DraftSet().weight
+    }
+
+    private var draftChanges: Data? {
+        guard v791Quick, draftLoaded, !draftClosed, !saved else { return nil }
+        return try? currentDraft.encoded()
+    }
+
+    private func alreadyLogged(_ id: UUID) -> Bool {
+        journal.safeSnapshotData?.workouts.contains { $0.represents(id) } == true
+    }
+
+    private func openDraft() {
+        guard v791Quick, !draftLoaded, !draftClosed else { return }
+        do {
+            if let bytes = try V792Draft.stored() {
+                let item = try JSONDecoder().decode(V792Draft.self, from: bytes)
+                if alreadyLogged(item.id) {
+                    try V792Draft.replace(bytes, with: nil)
+                } else {
+                    draftID = item.id
+                    withWatch = item.withWatch ?? false
+                    sessionDate = item.date
+                    duration = item.duration
+                    notes = item.notes
+                    rpe = item.effort
+                    exerciseName = item.exerciseName
+                    draftSets = item.sets
+                    prepared = item.prepared
+                    restUntil = item.restUntil.flatMap { $0 > Date() ? $0 : nil }
+                    lastDraftBytes = bytes
+                }
+            }
+            openingDate = sessionDate
+            draftLoaded = true
+        } catch {
+            errorText = "Impossible d’ouvrir le brouillon. Reviens au QG puis réessaie."
+        }
+    }
+
+    @discardableResult
+    private func keepDraft() -> Bool {
+        guard v791Quick, !saved, !draftClosed else { return true }
+        guard draftLoaded else { return false }
+        guard lastDraftBytes != nil || draftHasInput else { return true }
+        do {
+            let bytes = try currentDraft.encoded()
+            guard bytes != lastDraftBytes else { return true }
+            try V792Draft.replace(lastDraftBytes, with: bytes)
+            lastDraftBytes = bytes
+            return true
+        } catch {
+            errorText = "Le brouillon n’a pas pu être mis à jour sur cet iPhone."
+            return false
+        }
+    }
+
+    private func discardDraft() {
+        do {
+            try V792Draft.replace(lastDraftBytes, with: nil)
+            draftClosed = true
+            dismiss()
+        } catch {
+            errorText = "Le brouillon n’a pas pu être effacé."
+        }
+    }
+
     private func prefillFromProgram() {
         guard let launch, !saved, prepared.isEmpty,
               exerciseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -4250,12 +4413,12 @@ private struct V70NuclearForge: View {
     private var v79SessionSettings: some View {
         NuclearCard {
                     DatePicker("Date", selection: $sessionDate, in: ...Date(), displayedComponents: .date)
-                    HStack {
+                    if !withWatch { HStack {
                         Text("Durée (min)").font(.subheadline)
                         Spacer()
                         TextField("60", text: $duration).keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing).frame(width: 64)
-                    }
+                    } }
                     HStack {
                         Text("Effort perçu").font(.subheadline)
                         Spacer()
@@ -4293,12 +4456,8 @@ private struct V70NuclearForge: View {
         restUntil = nil
     }
 
-    private func saveSession() {
+    private func saveSession(allowSeparate: Bool = false) {
         guard !saved else { return }
-        guard let minutes = Int(duration), (1...1440).contains(minutes) else {
-            errorText = "La durée doit être comprise entre 1 et 1 440 minutes."
-            return
-        }
         var exercises = prepared
         if !exerciseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let current = makeCurrentExercise() else {
@@ -4310,6 +4469,26 @@ private struct V70NuclearForge: View {
         guard !exercises.isEmpty, exercises.count <= 25 else {
             errorText = "Ajoute au moins un exercice avant d'enregistrer la séance."
             return
+        }
+        if v791Quick && withWatch {
+            guard keepDraft(), !alreadyLogged(draftID) else { return }
+            pendingLive = WorkoutSession(id: draftID, date: sessionDate, activity: "Séries iPhone",
+                                         durationMinutes: 0, notes: notes, rpe: rpe, exercises: exercises)
+            return
+        }
+        guard let minutes = Int(duration), (1...1440).contains(minutes) else {
+            errorText = "La durée doit être comprise entre 1 et 1 440 minutes."
+            return
+        }
+        if v791Quick && !allowSeparate {
+            let sessionEnd = sessionDate.addingTimeInterval(Double(minutes) * 60)
+            if journal.data.workouts.contains(where: { live in
+                let end = live.date.addingTimeInterval(Double(live.durationMinutes) * 60)
+                return live.liveReport != nil && live.date < sessionEnd && end > sessionDate
+            }) {
+                overlappingLive = true
+                return
+            }
         }
         let xpBefore = journal.totalXP
         let guardiansBefore = Dictionary(uniqueKeysWithValues: BILUXV56Boss.allCases.map {
@@ -4332,10 +4511,27 @@ private struct V70NuclearForge: View {
                 newRecords.append("\(exercise.name) · \(V70RebirthStyle.weight(bestWeight)) kg")
             }
         }
-        let savedWorkout = WorkoutSession(date: sessionDate, activity: "Musculation",
+        if v791Quick {
+            guard keepDraft() else { return }
+            if alreadyLogged(draftID) {
+                draftClosed = true
+                saved = true
+                return
+            }
+        }
+        let savedWorkout = WorkoutSession(id: v791Quick ? draftID : UUID(), date: sessionDate, activity: "Musculation",
                                            durationMinutes: minutes, notes: notes, rpe: rpe,
                                            exercises: exercises)
         journal.add(savedWorkout)
+        if v791Quick {
+            guard alreadyLogged(draftID) else {
+                errorText = "Le journal n’a pas enregistré la séance. Ton brouillon est conservé."
+                return
+            }
+            draftClosed = true
+            // A committed UUID is also checked on reopening after an interruption.
+            try? V792Draft.replace(lastDraftBytes, with: nil)
+        }
         if let launch {
             do {
                 try V73LedgerStore.link(launch, to: savedWorkout)
@@ -5506,7 +5702,10 @@ private enum V73CampaignEngine {
     static func linkedWorkouts(plan: V73TrainingPlan, ledger: V73Ledger,
                                workouts: [WorkoutSession], now: Date = .now) -> [WorkoutSession] {
         var byID: [UUID: WorkoutSession] = [:]
-        for item in workouts { byID[item.id] = item }
+        for item in workouts {
+            byID[item.id] = item
+            for key in item.combinedIDs ?? [] { byID[key] = item }
+        }
         let days: [UUID: V73PlannedDay] = Dictionary(uniqueKeysWithValues: plan.days.map { ($0.id, $0) })
         let calendar = Calendar.current
         let firstDay = calendar.startOfDay(for: plan.createdAt)
@@ -6021,9 +6220,13 @@ private struct V73ProgramDetail: View {
 
     private func linkedForDay(_ dayID: UUID, plan: V73TrainingPlan) -> [WorkoutSession] {
         var byID: [UUID: WorkoutSession] = [:]
-        for session in journal.data.workouts { byID[session.id] = session }
+        for session in journal.data.workouts {
+            byID[session.id] = session
+            for key in session.combinedIDs ?? [] { byID[key] = session }
+        }
+        var uniqueSessions = Set<UUID>()
         return ledger.linkedSessions.filter { $0.planID == plan.id && $0.dayID == dayID }
-            .compactMap { byID[$0.workoutID] }.sorted { $0.date < $1.date }
+            .compactMap { byID[$0.workoutID] }.filter { uniqueSessions.insert($0.id).inserted }.sorted { $0.date < $1.date }
     }
 
     private func toggleArchive() {
@@ -6722,10 +6925,23 @@ private struct V791QGActions: View {
         var id: Self { self }
     }
 
+
+    @State private var resumableWorkout: UUID?
+
+    private func refreshDraft() {
+        guard let bytes = try? V792Draft.stored(),
+              let item = try? JSONDecoder().decode(V792Draft.self, from: bytes) else {
+            resumableWorkout = nil
+            return
+        }
+        resumableWorkout = journal.safeSnapshotData?.workouts.contains { $0.represents(item.id) } == true
+            ? nil : item.id
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             NavigationLink { V70NuclearForge(v791Quick: true) } label: {
-                Label("Séance libre", systemImage: "dumbbell.fill")
+                Label(resumableWorkout == nil ? "Ma séance" : "Reprendre ma séance", systemImage: "dumbbell.fill")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }.buttonStyle(.borderedProminent).tint(Nuclear.gold).foregroundStyle(.black)
             VStack(spacing: 2) {
@@ -6753,6 +6969,8 @@ private struct V791QGActions: View {
                 Text("Ta première séance enregistrée apparaîtra ici.").foregroundStyle(.secondary)
             }
         }
+        .onAppear(perform: refreshDraft)
+        .onReceive(NotificationCenter.default.publisher(for: V792Draft.availabilityChanged)) { _ in refreshDraft() }
         .sheet(item: $sheet) { item in
             switch item {
             case .meal: NewMealScreen()
@@ -6840,5 +7058,168 @@ private struct V79WorkoutDetail: View {
                 }
             }
         }.navigationTitle(workout.activity)
+    }
+}
+
+// BILUX 8.0 · une seule fiche pour une séance
+private struct BiluxMergeView: View {
+    @EnvironmentObject private var journal: BiluxStore
+    @Environment(\.dismiss) private var dismiss
+    var draft: WorkoutSession? = nil
+    var didAttach: (() -> Void)? = nil
+    @State private var first: WorkoutSession?
+    @State private var pair: BiluxSessionPair?
+    @State private var choice: BiluxSessionPair.SeriesChoice?
+    @State private var error = false
+    @State private var undoPrompt = false
+
+    private var sessions: [WorkoutSession] {
+        journal.data.workouts.filter { item in
+            guard let draft else { return true }
+            return item.hasLiveData && Calendar.current.isDate(item.date, inSameDayAs: draft.date)
+                && !item.notes.hasPrefix("Récupération V7.6.1 depuis Apple Santé")
+        }.sorted { $0.date > $1.date }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let pair {
+                    preview(pair)
+                } else {
+                    selection
+                }
+            }
+            .navigationTitle(draft == nil ? "Fusionner" : "Associer au Live")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(pair == nil ? "Fermer" : "Retour") {
+                        if pair == nil { dismiss() } else { pair = nil; choice = nil }
+                    }
+                }
+            }
+            .alert("Modification impossible", isPresented: $error) {
+                Button("OK") { pair = nil; first = nil; choice = nil }
+            } message: {
+                Text("Vérifie que les séances sont toujours à jour et que le journal est accessible.")
+            }
+        }
+    }
+
+    @ViewBuilder private var selection: some View {
+        if let draft {
+            Section {
+                Text("Termine le Live sur la Watch et sélectionne sa fiche du \(BiluxFormat.day(draft.date)). Tes séries restent en brouillon jusque-là.")
+                if sessions.isEmpty {
+                    Label("En attente de la Watch", systemImage: "applewatch")
+                }
+            }
+        } else if let backup = journal.data.lastSessionMerge,
+                  journal.data.workouts.contains(where: { $0.id == backup.result.id && $0.sameSnapshot(as: backup.result) }) {
+            Section {
+                Button("Annuler la dernière fusion") { undoPrompt = true }
+                    .confirmationDialog("Rétablir les deux fiches du \(BiluxFormat.day(backup.result.date)) ?",
+                                        isPresented: $undoPrompt, titleVisibility: .visible) {
+                        Button("Rétablir les deux fiches") {
+                            do { try journal.undoSessionMerge(backup); dismiss() }
+                            catch { self.error = true }
+                        }
+                        Button("Fermer", role: .cancel) {}
+                    }
+            }
+        }
+        Section(draft != nil ? "Lives reçus" : (first == nil ? "Choisis une séance" : "Choisis son doublon")) {
+            if draft == nil && sessions.count < 2 { Text("Il faut deux séances pour les fusionner.") }
+            ForEach(sessions) { workout in
+                Button {
+                    if let draft {
+                        pair = BiluxSessionPair(workout, draft, fromDraft: true)
+                    } else if let selected = first, selected.id != workout.id {
+                        pair = BiluxSessionPair(selected, workout, fromDraft: false)
+                    } else {
+                        first = first == nil ? workout : nil
+                    }
+                } label: {
+                    HStack {
+                        summary(workout)
+                        Spacer()
+                        if first?.id == workout.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(Nuclear.gold) }
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func summary(_ session: WorkoutSession) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(session.activity + (session.hasLiveData ? " · Live" : "")).font(.headline)
+            Text(session.date.formatted(date: .abbreviated, time: .shortened))
+            let duration = session.id == draft?.id ? "" : "\(session.durationMinutes) min · "
+            Text(duration + "\(session.exercises.reduce(0) { $0 + $1.sets.count }) séries")
+                .foregroundStyle(.secondary)
+            if !session.exercises.isEmpty {
+                Text(session.exercises.map(\.name).joined(separator: " · ")).font(.caption)
+            }
+        }
+    }
+
+    @ViewBuilder private func details(_ title: String, _ workout: WorkoutSession) -> some View {
+        Section(title) {
+            summary(workout)
+            ForEach(workout.exercises) { exercise in
+                Text(exercise.name + " · " + exercise.sets.map {
+                    "\($0.reps) × \($0.weight.formatted()) kg"
+                }.joined(separator: " · ")).font(.caption)
+            }
+            if !workout.notes.isEmpty { Text(workout.notes).font(.caption) }
+        }
+    }
+
+    @ViewBuilder private func preview(_ item: BiluxSessionPair) -> some View {
+        let result = item.combined(choice ?? .primary)
+        details("Première fiche", item.primary)
+        details(item.fromDraft ? "Deuxième fiche · saisie iPhone" : "Deuxième fiche", item.secondary)
+        if item.needsChoice {
+            Section("Quelles séries garder ?") {
+                ForEach(BiluxSessionPair.SeriesChoice.allCases, id: \.self) { option in
+                    Button {
+                        choice = option
+                    } label: {
+                        HStack {
+                            Text(option.rawValue)
+                            Spacer()
+                            if choice == option { Image(systemName: "checkmark") }
+                        }
+                    }
+                }
+                Text("Choisis les deux si tu as saisi des séries différentes sur chaque fiche.").font(.caption)
+            }
+        }
+        if !item.needsChoice || choice != nil {
+            Section("Résultat dans BILUX") {
+                summary(result)
+                if let effort = result.rpe { Text("Effort retenu · \(effort)/10") }
+                if result.hasLiveData {
+                    Text("Durée et mesures de la première fiche conservées.").font(.caption)
+                } else {
+                    Text("La date de la première fiche et la durée la plus longue sont conservées.").font(.caption)
+                }
+                if item.primary.hasLiveData && item.secondary.hasLiveData {
+                    Text("Les mesures du deuxième Live seront écartées dans BILUX.").foregroundStyle(.orange)
+                }
+                if result.exercises.count > 25 {
+                    Text("La séance dépasse 25 exercices. Choisis une seule liste de séries.").foregroundStyle(.orange)
+                } else {
+                    Button(item.fromDraft ? "Associer ces séries au Live" : "Confirmer la fusion") {
+                        do {
+                            try journal.combineSessions(item, choice: choice ?? .primary)
+                            didAttach?()
+                            dismiss()
+                        } catch { self.error = true }
+                    }.tint(Nuclear.gold)
+                }
+            }
+        }
     }
 }

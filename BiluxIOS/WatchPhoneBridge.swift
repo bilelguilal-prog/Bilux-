@@ -256,7 +256,10 @@ final class WatchPhoneBridge: NSObject, ObservableObject, WCSessionDelegate {
                 guard let key = message["id"] as? String, let id = UUID(uuidString: key) else { continue }
                 receiveWorkoutNow(message)
                 // Après sauvegarde effective uniquement : aucune perte silencieuse par acquittement prématuré.
-                if journal.safeSnapshotData?.workouts.contains(where: { $0.id == id && !$0.notes.hasPrefix("Récupération V7.6.1 depuis Apple Santé") }) == true {
+                if journal.safeSnapshotData?.workouts.contains(where: {
+                    $0.combinedIDs?.contains(id) == true ||
+                    ($0.id == id && !$0.notes.hasPrefix("Récupération V7.6.1 depuis Apple Santé"))
+                }) == true {
                     UserDefaults.standard.set(id.uuidString, forKey: "bilux.v79.lastReceivedWorkout")
                     if WCSession.isSupported(), WCSession.default.activationState == .activated {
                         WCSession.default.transferUserInfo(["type": "v761WorkoutAck", "id": key])
@@ -283,6 +286,7 @@ final class WatchPhoneBridge: NSObject, ObservableObject, WCSessionDelegate {
             guard raw.count <= 100_000, let parsed = try? JSONDecoder().decode(V76ForgePayload.self, from: raw), parsed.valid else { return nil }
             return parsed
         }
+        if journal.data.workouts.contains(where: { $0.combinedIDs?.contains(id) == true }) { return }
         let recoveredEntry = journal.data.workouts.first(where: { $0.id == id })
         // Ne jamais réécrire une séance déjà journalisée, sauf mise à niveau d'une
         // entrée minimale issue de la recherche Santé de cette version.
