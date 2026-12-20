@@ -214,7 +214,11 @@ final class BiluxStore: ObservableObject {
             return
         }
         var updated = session
-        updated.combinedIDs = data.workouts[index].combinedIDs
+        let previous81 = data.workouts[index].combinedIDs ?? []
+        if !previous81.isEmpty {
+            updated.combinedIDs = Array(Set(previous81 + (session.combinedIDs ?? [])))
+                .sorted { $0.uuidString < $1.uuidString }
+        }
         if updated.liveReport == nil {
             updated.liveReport = data.workouts[index].liveReport
         }

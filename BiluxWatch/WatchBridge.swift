@@ -114,11 +114,47 @@ final class WatchBridge: NSObject, ObservableObject, WCSessionDelegate {
 
     // V6.1 : envoi idempotent après sauvegarde effective de HKWorkout.
     // UUID Apple Santé = UUID du journal BILUX ; WCSession peut rejouer le transfert.
+    @Published private(set) var phoneSummary81 = ""
+    private var phoneKey81: UUID?
+    private var phoneStamp81: Double = 0
+
+    func resetPhone81(_ key: UUID) {
+        phoneKey81 = key
+        phoneSummary81 = ""
+        phoneStamp81 = 0
+    }
+
+    func publish81(id: UUID, start: Date, state: String, elapsed: Int,
+                   bpm: Double?, kcal: Double?, sets: Int, last: String?, durable: Bool) {
+        guard WCSession.isSupported() else { return }
+        let wc = WCSession.default
+        guard wc.activationState == .activated else { return }
+        var packet: [String: Any] = ["type": "bilux81", "biluxSession": id.uuidString,
+            "start": start.timeIntervalSince1970, "timestamp": Date().timeIntervalSince1970,
+            "state": state, "elapsed": elapsed, "sets": sets]
+        if durable { wc.transferUserInfo(packet) }
+        if wc.isReachable {
+            if let bpm { packet["bpm"] = bpm }
+            if let kcal { packet["kcal"] = kcal }
+            if let last { packet["exercise"] = last }
+            let sent = Date().timeIntervalSince1970
+            wc.sendMessage(packet, replyHandler: { [weak self] reply in
+                guard let count = reply["phoneSets"] as? Int, (0...300).contains(count) else { return }
+                let exercise = String((reply["exercise"] as? String ?? "").prefix(80))
+                Task { @MainActor in
+                    guard let self, self.phoneKey81 == id, self.phoneStamp81 <= sent else { return }
+                    self.phoneStamp81 = sent
+                    self.phoneSummary81 = count == 0 ? "" : "\(count) séries · \(exercise)"
+                }
+            }, errorHandler: { _ in })
+        }
+    }
+
     func finishLiveWorkout(start: Date, elapsedMinutes: Int, activity: String,
                            workoutID: UUID, activeKcal: Double?,
                            averageBPM: Int?, peakBPM: Int?,
                            zoneSeconds: [Int], referenceMaxBPM: Int,
-                           sampleCount: Int, forgePayload: V76ForgePayload? = nil) {
+                           sampleCount: Int, sessionKey: UUID, forgePayload: V76ForgePayload? = nil) {
         guard (1...240).contains(elapsedMinutes),
               WCSession.isSupported() else {
             feedback = "Séance Santé sauvegardée, mais transfert BILUX indisponible."
@@ -138,6 +174,7 @@ final class WatchBridge: NSObject, ObservableObject, WCSessionDelegate {
         event["zoneSeconds"] = zoneSeconds
         event["referenceMaxBPM"] = referenceMaxBPM
         event["sampleCount"] = sampleCount
+        event["biluxSession"] = sessionKey.uuidString
         if let forgePayload, forgePayload.valid, let encoded = try? JSONEncoder().encode(forgePayload) {
             event["forgePayload"] = encoded
         }

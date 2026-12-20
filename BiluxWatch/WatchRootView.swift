@@ -759,7 +759,7 @@ struct V54WatchWorkoutView: View {
 }
 
 // MARK: - BILUX V6.1 · NUCLEAR LIVE
-// Une vraie séance HealthKit distincte de la Forge manuelle.
+// Un seul entraînement HealthKit avec ses séries.
 // La session reste gérée par un singleton même si l'utilisateur change de page.
 import HealthKit
 import Combine
@@ -846,9 +846,14 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
     @Published private(set) var forgeDraft: V76ForgeDraft?
     @Published private(set) var v78FinishedID: UUID?
     @Published private(set) var v78Result: String?
-    func openSeriesForCurrentLive() {
-        guard phase == .running || phase == .paused, forgeDraft == nil else { return }
-        forgeDraft = V76ForgeDraft(day: V78Reactor.day([]))
+    private var v81Key = UUID()
+    private var lastSignal = Date.distantPast
+    private func signal81(_ status: String, durable: Bool = false) {
+        guard let begunAt else { return }
+        lastSignal = Date()
+        bridge?.publish81(id: v81Key, start: begunAt, state: status, elapsed: elapsed(),
+                          bpm: bpm, kcal: activeKcal, sets: forgeDraft?.count ?? 0,
+                          last: forgeDraft?.actual.last?.name, durable: durable)
     }
 
     func selectFreeExercise(_ name: String, history: [V76Target]) {
@@ -876,6 +881,7 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
             }
         }
         forgeDraft = draft
+        signal81("running")
     }
     func stopForgeRest() {
         forgeRestTask?.cancel(); forgeRestTask = nil
@@ -903,7 +909,11 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
             return
         }
         self.bridge = bridge
-        if let day = forgeDay { forgeDraft = V76ForgeDraft(day: day) } else { forgeDraft = nil }
+        v81Key = UUID()
+        bridge.resetPhone81(v81Key)
+        v78Result = nil
+        v78FinishedID = nil
+        forgeDraft = V76ForgeDraft(day: forgeDay ?? V78Reactor.day([]))
         phase = .requesting
         message = "Autorisation Apple Santé…"
         do {
@@ -954,6 +964,7 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
                     if success {
                         self.phase = .running
                         self.message = nil
+                        self.signal81("running", durable: true)
                     } else {
                         self.fail(error?.localizedDescription ?? "Impossible de démarrer la collecte Santé.")
                     }
@@ -971,20 +982,22 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
             lastHeartAt = nil // Ne jamais comptabiliser de durée dans les zones pendant la pause.
             session?.pause()
             phase = .paused
+            signal81("paused", durable: true)
         case .paused:
             if let pausedAt { pausedTotal += max(0, Date().timeIntervalSince(pausedAt)) }
             pausedAt = nil
             lastHeartAt = nil
             session?.resume()
             phase = .running
+            signal81("running", durable: true)
         default: break
         }
     }
 
     func finish() {
         guard phase == .running || phase == .paused, !didFinish else { return }
-        if let draft = forgeDraft, !(draft.isFree && draft.count == 0), !draft.payload.valid {
-            message = "Valide au moins une série réellement effectuée dans Forge Live."
+        if let draft = forgeDraft, draft.count > 0, !draft.payload.valid {
+            message = "Vérifie les séries avant de terminer."
             return
         }
         let seconds = elapsed()
@@ -1029,7 +1042,7 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
                         averageBPM: self.averageBPM, peakBPM: self.peakBPM,
                         zoneSeconds: self.zoneSeconds,
                         referenceMaxBPM: self.maxReferenceBPM,
-                        sampleCount: self.heartSamples, forgePayload: self.forgeDraft.flatMap { $0.count > 0 ? $0.payload : nil }
+                        sampleCount: self.heartSamples, sessionKey: self.v81Key, forgePayload: self.forgeDraft.flatMap { $0.count > 0 ? $0.payload : nil }
                     )
                     if let draft = self.forgeDraft {
                         self.v78FinishedID = workout.uuid
@@ -1045,6 +1058,7 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
 
     func cancel() {
         guard inProgress, phase != .finishing else { return }
+        signal81("cancelled", durable: true)
         session?.end()
         builder?.discardWorkout()
         clearReferences()
@@ -1068,6 +1082,7 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
     }
 
     private func fail(_ text: String) {
+        signal81("cancelled", durable: true)
         session?.end()
         // L'erreur n'autorise jamais une seconde sauvegarde implicite.
         builder?.discardWorkout()
@@ -1078,6 +1093,9 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
 
     private func updateMetrics(heartUpdated: Bool) {
         guard let builder else { return }
+        defer {
+            if phase == .running, Date().timeIntervalSince(lastSignal) >= 8 { signal81("running") }
+        }
         if heartUpdated,
            let heartType = HKObjectType.quantityType(forIdentifier: .heartRate),
            let quantity = builder.statistics(for: heartType)?.mostRecentQuantity() {
@@ -1141,7 +1159,11 @@ private final class V61NuclearLive: NSObject, ObservableObject, HKWorkoutSession
 private struct V61LiveWorkoutView: View {
     @EnvironmentObject private var bridge: WatchBridge
     @StateObject private var live = V61NuclearLive.shared
-    @State private var showV78Forge = false
+    @State private var confirmEnd = false
+    @State private var choosingMode = false
+    @State private var options = false
+    @State private var chosen: V76PlanDay?
+    @AppStorage("bilux.v76.rest.seconds") private var restSeconds = 90
     @AppStorage("bilux.watch.workout.start") private var manualStart: Double = 0
     @State private var manualEntry = false
     @State private var selectedMode: V61LiveMode = .strength
@@ -1153,60 +1175,53 @@ private struct V61LiveWorkoutView: View {
         String(format: "%02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60)
     }
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 9) {
-                V54ReactorTitle(text: "NUCLEAR LIVE", symbol: "heart.fill")
-                    .sheet(isPresented: $showV78Forge) { V76WatchForge().environmentObject(bridge) }
-                    .sheet(isPresented: $manualEntry) { V54WatchWorkoutView().environmentObject(bridge).disabled(live.inProgress) }
-                if live.phase == .running || live.phase == .paused {
-                    Button {
-                        live.openSeriesForCurrentLive()
-                        showV78Forge = true
-                    } label: {
-                        Label("Saisir mes séries", systemImage: "dumbbell.fill")
-                    }.buttonStyle(.borderedProminent).tint(V54ReactorTheme.gold)
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if manualStart > 0 {
+                Button("Reprendre le chrono existant") { manualEntry = true }
+            } else {
+                Button {
+                    let mode = selectedMode
+                    let plan = chosen
+                    choosingMode = false
+                    options = false
+                    Task {
+                        await live.start(mode: mode, bridge: bridge, referenceMaxBPM: maxReferenceBPM,
+                                         enableHaptics: zoneHaptics, forgeDay: plan)
+                        if live.inProgress { chosen = nil }
+                    }
+                } label: {
+                    Label("Démarrer", systemImage: "play.fill").font(.headline)
+                }.buttonStyle(.borderedProminent).tint(V54ReactorTheme.gold)
+                Button { choosingMode.toggle() } label: {
+                    Label(chosen?.title ?? (selectedMode == .strength ? "Musculation libre" : selectedMode.rawValue),
+                          systemImage: choosingMode ? "chevron.up" : "chevron.down").font(.caption.bold())
                 }
-                if !live.inProgress {
-                    V54ReactorCard(accent: V54ReactorTheme.purple) {
-                        Label("CAPTEURS EN DIRECT", systemImage: "waveform.path.ecg")
-                            .font(.system(size: 11, weight: .heavy))
-                            .foregroundStyle(V54ReactorTheme.paleGold)
-                        Text("La Watch mesure le pouls et les calories. La séance sera aussi enregistrée dans Apple Santé.")
-                            .font(.system(size: 10)).foregroundStyle(V54ReactorTheme.secondary)
-                    }
+                if choosingMode {
                     ForEach(V61LiveMode.allCases) { mode in
-                        Button { selectedMode = mode } label: {
-                            HStack {
-                                Label(mode.rawValue, systemImage: mode.symbol)
-                                Spacer(minLength: 2)
-                                if selectedMode == mode { Image(systemName: "checkmark.circle.fill") }
-                            }
-                            .font(.system(size: 12, weight: .semibold))
+                        Button(mode.rawValue) { selectedMode = mode; chosen = nil; choosingMode = false }
+                    }
+                    if let model = bridge.snapshot.v78Model, !model.isEmpty {
+                        Button("Derniers exercices") {
+                            selectedMode = .strength; chosen = V78Reactor.day(model); choosingMode = false
                         }
-                        .buttonStyle(.bordered)
-                        .tint(selectedMode == mode ? V54ReactorTheme.gold : V54ReactorTheme.purple)
                     }
-                    Button {
-                        Task {
-                            await live.start(mode: selectedMode, bridge: bridge,
-                                             referenceMaxBPM: maxReferenceBPM,
-                                             enableHaptics: zoneHaptics)
+                    ForEach(bridge.snapshot.forgeDays ?? []) { day in
+                        Button(day.planName + " · " + day.title) {
+                            selectedMode = .strength; chosen = day; choosingMode = false
                         }
-                    } label: {
-                        Label("DÉMARRER LIVE", systemImage: "play.fill")
-                            .font(.system(size: 12, weight: .heavy))
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(V54ReactorTheme.gold)
-                    .disabled(manualStart > 0)
-                    if manualStart > 0 {
-                        Button("Reprendre le chrono manuel") { manualEntry = true }
-                    } else {
-                        Button("Mes programmes et modèles") { showV78Forge = true }
-                        Button("Chrono sans Live") { manualEntry = true }.font(.caption2)
+                    Button("Actualiser") { bridge.refresh() }
+                }
+                if let result = live.v78Result {
+                    Text(result).font(.caption2)
+                    if let report = bridge.snapshot.v78Debrief, report.id == live.v78FinishedID {
+                        Text("\(report.xp) XP · Records : " + (report.records.isEmpty ? "aucun" : report.records.joined(separator: ", "))).font(.caption2)
                     }
+                }
+                Button("Réglages") { options.toggle() }.font(.caption2)
+                if options {
+                    Stepper(value: $restSeconds, in: 30...300, step: 15) { Text("Repos : \(restSeconds) s").font(.caption2) }
                     V54ReactorCard(accent: V54ReactorTheme.purple) {
                         Stepper(value: $maxReferenceBPM, in: 120...220, step: 5) {
                             Text("FC max de référence : \(maxReferenceBPM) bpm")
@@ -1218,6 +1233,18 @@ private struct V61LiveWorkoutView: View {
                         Text("Zones indicatives selon ce repère, sans prescription d'intensité.")
                             .font(.system(size: 9)).foregroundStyle(V54ReactorTheme.secondary)
                     }
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 7) {
+                V54ReactorTitle(text: "MA SÉANCE", symbol: "heart.fill")
+                    .sheet(isPresented: $manualEntry) { V54WatchWorkoutView().environmentObject(bridge).disabled(live.inProgress || manualStart <= 0) }
+                if !live.inProgress {
+                    setup
                 } else {
                     V54ReactorCard(accent: V54ReactorTheme.gold) {
                         Text(live.activityName.uppercased())
@@ -1244,25 +1271,15 @@ private struct V61LiveWorkoutView: View {
                             }
                         }
                     }
-                    V54ReactorCard(accent: V54ReactorTheme.purple) {
-                        HStack {
-                            Label("ZONES CARDIAQUES", systemImage: "waveform.path.ecg")
-                                .font(.system(size: 10, weight: .heavy))
+                    if let zone = live.cardiacZone {
+                        Text("Zone Z\(zone) · réf. \(live.maxReferenceBPM) bpm").font(.caption2)
+                    }
+                    if let draft = live.forgeDraft, live.phase == .running || live.phase == .paused {
+                        if !bridge.phoneSummary81.isEmpty {
+                            Label(bridge.phoneSummary81, systemImage: "iphone").font(.caption2)
                                 .foregroundStyle(V54ReactorTheme.paleGold)
-                            Spacer(minLength: 1)
-                            Text(live.cardiacZone.map { "Z\($0)" } ?? "—")
-                                .font(.system(size: 15, weight: .black))
-                                .foregroundStyle(V54ReactorTheme.gold)
                         }
-                        HStack(spacing: 3) {
-                            ForEach(1...5, id: \.self) { z in
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(live.cardiacZone == z ? V54ReactorTheme.gold : V54ReactorTheme.purple.opacity(0.25))
-                                    .frame(height: live.cardiacZone == z ? 12 : 6)
-                            }
-                        }
-                        Text("Basées sur \(live.maxReferenceBPM) bpm · repères indicatifs")
-                            .font(.system(size: 9)).foregroundStyle(V54ReactorTheme.secondary)
+                        V81SeriesEditor(live: live, draft: draft)
                     }
                     if live.phase == .paused {
                         Label("SÉANCE EN PAUSE", systemImage: "pause.circle.fill")
@@ -1275,11 +1292,15 @@ private struct V61LiveWorkoutView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered).tint(V54ReactorTheme.purple)
-                        Button { live.finish() } label: {
+                        Button { confirmEnd = true } label: {
                             Label("TERMINER ET SAUVER", systemImage: "checkmark.circle.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent).tint(V54ReactorTheme.gold)
+                        .confirmationDialog("Terminer et enregistrer cette séance ?", isPresented: $confirmEnd, titleVisibility: .visible) {
+                            Button("Enregistrer") { live.finish() }
+                            Button("Continuer", role: .cancel) {}
+                        }
                         Button(role: .destructive) { confirmCancel = true } label: {
                             Label("Annuler sans sauvegarder", systemImage: "xmark.circle")
                                 .font(.system(size: 10))
@@ -1294,13 +1315,10 @@ private struct V61LiveWorkoutView: View {
                         .foregroundStyle(V54ReactorTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Une séance HealthKit terminée = un enregistrement dans Apple Santé et une entrée dans BILUX. La Forge manuelle reste disponible séparément.")
-                    .font(.system(size: 9)).foregroundStyle(V54ReactorTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 5)
-            .padding(.bottom, 8)
+            }.padding(.horizontal, 5).padding(.bottom, 8)
         }
+        .onAppear { bridge.refresh() }
+        .onChange(of: manualStart) { value in if value <= 0 { manualEntry = false } }
         .containerBackground(.clear, for: .tabView)
     }
 }
@@ -1909,13 +1927,17 @@ private struct V76WatchTreatment: View {
 }
 
 @MainActor
-private struct V76WatchForge: View {
+private struct V81SeriesEditor: View {
     @EnvironmentObject private var bridge: WatchBridge
-    @StateObject private var live = V61NuclearLive.shared
-    @AppStorage("bilux.watch.live.maxReferenceBPM") private var reference = 190
-    @AppStorage("bilux.watch.live.zoneHaptics") private var zoneHaptics = false
+    @ObservedObject var live: V61NuclearLive
+    let draft: V76ForgeDraft
+    init(live: V61NuclearLive, draft: V76ForgeDraft) {
+        self.live = live
+        self.draft = draft
+    }
+    private enum CrownField: Hashable { case weight, reps }
+    @FocusState private var crownField: CrownField?
     @AppStorage("bilux.v76.rest.seconds") private var restSeconds = 90
-    @State private var cancelConfirm = false
     @State private var exerciseList = false
     @State private var customName = ""
     private var history: [V76Target] { bridge.snapshot.v78History ?? [] }
@@ -1954,88 +1976,19 @@ private struct V76WatchForge: View {
             Text("\(draft.count) séries · \(draft.volume.formatted()) kg de volume").font(.caption2)
         }
     }
-    private func startFree(_ targets: [V76Target]) {
-        exerciseList = targets.isEmpty
-        customName = ""
-        Task { await live.start(mode: .strength, bridge: bridge, referenceMaxBPM: reference,
-                                enableHaptics: zoneHaptics, forgeDay: V78Reactor.day(targets)) }
-    }
-    @State private var finishConfirm = false
-    private enum CrownField: Hashable { case weight, reps }
-    @FocusState private var crownField: CrownField?
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 9) {
-                V54ReactorTitle(text: live.inProgress ? "MES SÉRIES" : "MES PROGRAMMES", symbol: "dumbbell.fill")
-                if let draft = live.forgeDraft, live.inProgress {
-                    active(draft)
-                } else if live.inProgress {
-                    Text("Reviens au Live pour saisir tes séries.").font(.caption2)
-                } else {
-                    if let message = live.message { Text(message).font(.caption2).foregroundStyle(V54ReactorTheme.secondary) }
-                    if let model = bridge.snapshot.v78Model, !model.isEmpty {
-                        Button("Reprendre la dernière séance") { startFree(model) }
-                    }
-                    if let result = live.v78Result {
-                        Text(result).font(.caption2)
-                        if let report = bridge.snapshot.v78Debrief, report.id == live.v78FinishedID {
-                            Text("XP : \(report.xp) · Records de charge : " +
-                                 (report.records.isEmpty ? "aucun" : report.records.joined(separator: ", "))).font(.caption2)
-                        }
-                    }
-                    Button { bridge.refresh() } label: { Label("ACTUALISER LES PROGRAMMES", systemImage: "arrow.clockwise").font(.caption2.bold()) }
-                    if (bridge.snapshot.forgeDays ?? []).isEmpty {
-                        Text("Tes programmes iPhone apparaîtront ici après synchronisation.").font(.caption2)
-                    }
-                    if let total = bridge.snapshot.forgeDayCount, total > (bridge.snapshot.forgeDays ?? []).count {
-                        Text("20 premières journées actives affichées sur la montre. Les autres restent disponibles sur iPhone.").font(.caption2)
-                    }
-                    Stepper(value: $restSeconds, in: 30...300, step: 15) { Text("Repos : \(restSeconds) s").font(.caption2) }
-                    ForEach(bridge.snapshot.forgeDays ?? []) { day in
-                        V54ReactorCard(accent: V54ReactorTheme.purple) {
-                            Text(day.planName).font(.caption2).foregroundStyle(V54ReactorTheme.secondary)
-                            Text(day.title).font(.headline)
-                            Text("\(day.exercises.count) exercices").font(.caption2)
-                            Button {
-                                Task { await live.start(mode: .strength, bridge: bridge, referenceMaxBPM: reference, enableHaptics: zoneHaptics, forgeDay: day) }
-                            } label: { Label("DÉMARRER", systemImage: "play.fill").font(.caption.bold()) }
-                                .buttonStyle(.borderedProminent).tint(V54ReactorTheme.gold)
-                        }
-                    }
-                }
-            }.padding(.horizontal, 5)
-        }
-        .onAppear { bridge.refresh() }
-        .confirmationDialog("Terminer et enregistrer les séries validées ?", isPresented: $finishConfirm, titleVisibility: .visible) {
-            Button("Enregistrer") { live.finish() }
-            Button("Continuer", role: .cancel) { }
-        }
-        .confirmationDialog("Abandonner la séance sans rien enregistrer ?", isPresented: $cancelConfirm, titleVisibility: .visible) {
-            Button("Abandonner", role: .destructive) { live.cancel() }
-            Button("Continuer", role: .cancel) { }
-        }
-    }
-    @ViewBuilder private func active(_ draft: V76ForgeDraft) -> some View {
-        V54ReactorCard(accent: V54ReactorTheme.gold) {
-            Text(draft.day.title).font(.headline)
+        if let until = draft.restUntil {
             TimelineView(.periodic(from: .now, by: 1)) { tick in
-                let seconds = live.elapsed(at: tick.date)
-                Text(String(format: "%02d:%02d", seconds / 60, seconds % 60)).font(.title3.bold()).monospacedDigit()
-                if let until = draft.restUntil {
-                    Text("REPOS · \(max(0, Int(ceil(until.timeIntervalSince(tick.date))))) s")
-                        .font(.caption.bold()).foregroundStyle(V54ReactorTheme.paleGold)
-                }
+                Text("Repos · \(max(0, Int(ceil(until.timeIntervalSince(tick.date))))) s")
+                    .font(.caption.bold()).foregroundStyle(V54ReactorTheme.gold)
             }
-            Text("\(live.bpm.map { Int($0.rounded()).description } ?? "—") BPM · \(live.activeKcal.map { Int($0.rounded()).description } ?? "—") kcal")
-                .font(.caption2.monospacedDigit())
-            if let zone = live.cardiacZone { Text("ZONE Z\(zone)").font(.caption2).foregroundStyle(V54ReactorTheme.purple) }
-            if let message = live.message { Text(message).font(.caption2) }
         }
         if draft.isFree { selector(draft) }
         if let target = draft.current {
             V54ReactorCard(accent: V54ReactorTheme.purple) {
-                Text("EXERCICE \(draft.index + 1)/\(draft.day.exercises.count)").font(.caption2.bold())
-                Text(target.name).font(.headline)
+                if !draft.isFree { Text("EXERCICE \(draft.index + 1)/\(draft.day.exercises.count)").font(.caption2.bold())
+                Text(target.name).font(.headline) }
                 Text(draft.isFree ? "\(draft.currentCount) séries validées" : "SÉRIE \(draft.currentCount + 1)/\(target.sets)").font(.caption2.bold()).foregroundStyle(V54ReactorTheme.gold)
                 Text("\(draft.weight.formatted(.number.precision(.fractionLength(0...1)))) kg")
                     .font(.title3.bold()).monospacedDigit()
@@ -2064,10 +2017,5 @@ private struct V76WatchForge: View {
         } else {
             Text("PROGRAMME TERMINÉ · \(draft.count) séries validées").font(.headline).foregroundStyle(V54ReactorTheme.gold)
         }
-        if live.phase == .running || live.phase == .paused {
-            Button(live.phase == .paused ? "REPRENDRE" : "PAUSE") { live.pauseOrResume() }.buttonStyle(.bordered)
-            Button("TERMINER") { finishConfirm = true }.buttonStyle(.borderedProminent).tint(V54ReactorTheme.purple).disabled(!draft.isFree && draft.count == 0)
-        }
-        if live.phase != .finishing { Button("ANNULER", role: .destructive) { cancelConfirm = true }.font(.caption2) }
     }
 }

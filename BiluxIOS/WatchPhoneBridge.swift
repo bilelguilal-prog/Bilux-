@@ -123,6 +123,10 @@ final class WatchPhoneBridge: NSObject, ObservableObject, WCSessionDelegate {
         return try? JSONEncoder().encode(enriched)
     }
     private func receiveV76Event(_ message: [String: Any]) -> Bool {
+        if message["type"] as? String == "bilux81" {
+            V81Session.shared.accept(message)
+            return true
+        }
         guard message["type"] as? String == "v76Treatment" else { return false }
         if let data = message["record"] as? Data, data.count <= 2048,
            let row = try? JSONDecoder().decode(V76TreatmentRecord.self, from: data) {
@@ -260,6 +264,7 @@ final class WatchPhoneBridge: NSObject, ObservableObject, WCSessionDelegate {
                     $0.combinedIDs?.contains(id) == true ||
                     ($0.id == id && !$0.notes.hasPrefix("Récupération V7.6.1 depuis Apple Santé"))
                 }) == true {
+                    V81Session.shared.committed(message, journal: journal, id: id)
                     UserDefaults.standard.set(id.uuidString, forKey: "bilux.v79.lastReceivedWorkout")
                     if WCSession.isSupported(), WCSession.default.activationState == .activated {
                         WCSession.default.transferUserInfo(["type": "v761WorkoutAck", "id": key])
@@ -340,16 +345,18 @@ final class WatchPhoneBridge: NSObject, ObservableObject, WCSessionDelegate {
         if let old = recoveredEntry {
             if !old.exercises.isEmpty { entry.exercises = old.exercises }
             if let rpe = old.rpe { entry.rpe = rpe }
-            journal.updateWorkout(entry)
-        } else { journal.add(entry) }
-        if let forge, isLive, journal.safeSnapshotData?.workouts.contains(where: { $0.id == entry.id }) == true {
+        }
+        if isLive { V81Session.shared.includePhone(&entry, message: message, journal: journal) }
+        if recoveredEntry != nil { journal.updateWorkout(entry) }
+        else { journal.add(entry) }
+        if isLive, journal.safeSnapshotData?.workouts.contains(where: { $0.id == entry.id }) == true {
             let report = V78Debrief(id: entry.id, xp: journal.totalXP - xpBefore,
                                    records: v78Records(entry, previous: previousWorkouts))
             if let raw = try? JSONEncoder().encode(report) {
                 UserDefaults.standard.set(raw, forKey: "bilux.v78.debrief")
             }
             sendSnapshot()
-            V76LinkWatchWorkout(forge, workout: entry)
+            if let forge { V76LinkWatchWorkout(forge, workout: entry) }
         }
     }
 
@@ -374,6 +381,11 @@ final class WatchPhoneBridge: NSObject, ObservableObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
         Task { @MainActor in
             if message["type"] == nil { replyHandler([:]); return }
+            if message["type"] as? String == "bilux81" {
+                V81Session.shared.accept(message)
+                replyHandler(V81Session.shared.reply81(message))
+                return
+            }
             let handled = receiveV76Event(message)
             if (handled || message["type"] as? String == "requestSnapshot"),
                let data = encodedSnapshot() {
